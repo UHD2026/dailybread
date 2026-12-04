@@ -5,79 +5,95 @@ $TaskName   = "DailyBread"
 
 New-Item -Path $InstallDir -ItemType Directory -Force | Out-Null
 
+
 $MainScript = @'
 
 $LogFile       = "C:\Users\Public\Documents\DailyBread\DailyBread.log"
 $Url           = "https://www.twitch.tv/akabreadley"
 $IdleMinutes   = 90
-$ActiveStart   = 20   
-$ActiveEnd     = 2    
+$ActiveStart   = 20
+$ActiveEnd     = 2
 $ChromeMinutes = 30
-$CheckInterval = 180  
+$CheckInterval = 180
 
-function Write-Log {
-    param([string]$Message)
-    $ts = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-    "$ts | $Message" | Out-File -FilePath $LogFile -Append -Encoding UTF8
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class IdleTime {
+    [StructLayout(LayoutKind.Sequential)]
+    struct LASTINPUTINFO {
+        public uint cbSize;
+        public uint dwTime;
+    }
+
+    [DllImport("user32.dll")]
+    static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+    public static TimeSpan Get() {
+        LASTINPUTINFO lii = new LASTINPUTINFO();
+        lii.cbSize = (uint)Marshal.SizeOf(lii);
+
+        if (!GetLastInputInfo(ref lii)) {
+            throw new System.ComponentModel.Win32Exception();
+        }
+
+        return TimeSpan.FromMilliseconds(
+            Environment.TickCount - lii.dwTime
+        );
+    }
 }
+"@
 
 function Get-IdleTime {
-    Add-Type @"
-    using System;
-    using System.Runtime.InteropServices;
-    public static class IdleTime {
-        [StructLayout(LayoutKind.Sequential)]
-        struct LASTINPUTINFO {
-            public uint cbSize;
-            public uint dwTime;
-        }
-        [DllImport("user32.dll")]
-        static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
-        public static TimeSpan Get() {
-            LASTINPUTINFO lii = new LASTINPUTINFO();
-            lii.cbSize = (uint)Marshal.SizeOf(lii);
-            GetLastInputInfo(ref lii);
-            return TimeSpan.FromMilliseconds(Environment.TickCount - lii.dwTime);
-        }
-    }
-"@
     return [IdleTime]::Get()
 }
 
+
 function Test-InActiveHours {
     $hour = (Get-Date).Hour
+
     if ($ActiveStart -lt $ActiveEnd) {
         return ($hour -ge $ActiveStart -and $hour -lt $ActiveEnd)
-    } else {
-        # Handles overnight range (20:00 - 02:00)
+    }
+    else {
         return ($hour -ge $ActiveStart -or $hour -lt $ActiveEnd)
     }
 }
 
+
 function Start-ChromeSession {
+
     $tempDir = Join-Path $env:TEMP "DailyBread_Chrome_$(Get-Random)"
-    
+
     $args = @(
-        "--app=$Url",
-        "--window-size=400,300",
-        "--window-position=80,80",
-        "--user-data-dir=`"$tempDir`"",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-extensions",
+        "--app=$Url"
+        "--window-size=400,300"
+        "--window-position=80,80"
+        "--user-data-dir=`"$tempDir`""
+        "--no-first-run"
+        "--no-default-browser-check"
+        "--disable-extensions"
         "--disable-notifications"
     )
 
     try {
-        $proc = Start-Process "chrome.exe" -ArgumentList $args -PassThru -WindowStyle Normal
+        $proc = Start-Process "chrome.exe" `
+            -ArgumentList $args `
+            -PassThru
+
         Write-Log "Chrome launched (PID $($proc.Id)) - will close in $ChromeMinutes min"
 
         Start-Sleep -Seconds ($ChromeMinutes * 60)
 
-        # Close only processes using this temp profile
+        # Close only Chrome processes using this dedicated profile
         Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" |
-            Where-Object { $_.CommandLine -like "*$tempDir*" } |
-            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Where-Object {
+                $_.CommandLine -like "*$tempDir*"
+            } |
+            ForEach-Object {
+                Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+            }
 
         Write-Log "Chrome session closed"
     }
@@ -91,21 +107,28 @@ function Start-ChromeSession {
     }
 }
 
+
 Write-Log "DailyBread started"
 
 while ($true) {
+
     try {
+
         if (Test-InActiveHours) {
+
             $idle = Get-IdleTime
             $idleMin = [math]::Round($idle.TotalMinutes, 1)
 
             if ($idle.TotalMinutes -ge $IdleMinutes) {
+
                 Write-Log "Idle threshold met ($idleMin min) - triggering"
+
                 Start-ChromeSession
-                # Small cooldown after trigger
+
                 Start-Sleep -Seconds 60
             }
         }
+
     }
     catch {
         Write-Log "ERROR in main loop: $_"
@@ -113,12 +136,15 @@ while ($true) {
 
     Start-Sleep -Seconds $CheckInterval
 }
+
 '@
+
 
 $MainScript | Out-File -FilePath $ScriptPath -Encoding UTF8 -Force
 
-$Action = New-ScheduledTaskAction -Execute "powershell.exe" `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ScriptPath`""
+$Action = New-ScheduledTaskAction `
+    -Execute "powershell.exe" `
+    -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$ScriptPath`""
 
 $Trigger = New-ScheduledTaskTrigger -AtLogOn
 
@@ -127,8 +153,7 @@ $Settings = New-ScheduledTaskSettingsSet `
     -DontStopIfGoingOnBatteries `
     -StartWhenAvailable `
     -ExecutionTimeLimit (New-TimeSpan -Days 0) `
-    -MultipleInstances IgnoreNew `
-    -Hidden
+    -MultipleInstances IgnoreNew
 
 $LoggedOnUser = (Get-CimInstance Win32_ComputerSystem).UserName
 
@@ -139,7 +164,13 @@ if (-not $LoggedOnUser) {
 $Principal = New-ScheduledTaskPrincipal `
     -UserId $LoggedOnUser `
     -LogonType Interactive `
-    -RunLevel Highest
+    -RunLevel Limited
 
-Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger `
-    -Settings $Settings -Principal $Principal -Force | Out-Null
+
+Register-ScheduledTask `
+    -TaskName $TaskName `
+    -Action $Action `
+    -Trigger $Trigger `
+    -Settings $Settings `
+    -Principal $Principal `
+    -Force | Out-Null
