@@ -5,10 +5,8 @@ $TaskName   = "DailyBread"
 
 New-Item -Path $InstallDir -ItemType Directory -Force | Out-Null
 
-
 $MainScript = @'
 
-$LogFile       = "C:\Users\Public\Documents\DailyBread\DailyBread.log"
 $Url           = "https://www.twitch.tv/akabreadley"
 $IdleMinutes   = 90
 $ActiveStart   = 20
@@ -49,8 +47,8 @@ function Get-IdleTime {
     return [IdleTime]::Get()
 }
 
-
 function Test-InActiveHours {
+
     $hour = (Get-Date).Hour
 
     if ($ActiveStart -lt $ActiveEnd) {
@@ -61,12 +59,11 @@ function Test-InActiveHours {
     }
 }
 
-
 function Start-ChromeSession {
 
     $tempDir = Join-Path $env:TEMP "DailyBread_Chrome_$(Get-Random)"
 
-    $args = @(
+    $ChromeArgs = @(
         "--app=$Url"
         "--window-size=400,300"
         "--window-position=80,80"
@@ -78,15 +75,15 @@ function Start-ChromeSession {
     )
 
     try {
-        $proc = Start-Process "chrome.exe" `
-            -ArgumentList $args `
-            -PassThru
 
-        Write-Log "Chrome launched (PID $($proc.Id)) - will close in $ChromeMinutes min"
+        $proc = Start-Process "chrome.exe" `
+            -ArgumentList $ChromeArgs `
+            -PassThru
 
         Start-Sleep -Seconds ($ChromeMinutes * 60)
 
-        # Close only Chrome processes using this dedicated profile
+        # Close only Chrome processes using the dedicated profile
+
         Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" |
             Where-Object {
                 $_.CommandLine -like "*$tempDir*"
@@ -95,20 +92,16 @@ function Start-ChromeSession {
                 Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
             }
 
-        Write-Log "Chrome session closed"
-    }
-    catch {
-        Write-Log "ERROR launching Chrome: $_"
     }
     finally {
+
         if (Test-Path $tempDir) {
             Remove-Item $tempDir -Recurse -Force -ErrorAction SilentlyContinue
         }
+
     }
 }
 
-
-Write-Log "DailyBread started"
 
 while ($true) {
 
@@ -117,11 +110,8 @@ while ($true) {
         if (Test-InActiveHours) {
 
             $idle = Get-IdleTime
-            $idleMin = [math]::Round($idle.TotalMinutes, 1)
 
             if ($idle.TotalMinutes -ge $IdleMinutes) {
-
-                Write-Log "Idle threshold met ($idleMin min) - triggering"
 
                 Start-ChromeSession
 
@@ -131,7 +121,7 @@ while ($true) {
 
     }
     catch {
-        Write-Log "ERROR in main loop: $_"
+        Write-Error "DailyBread encountered an error: $_"
     }
 
     Start-Sleep -Seconds $CheckInterval
@@ -141,6 +131,7 @@ while ($true) {
 
 
 $MainScript | Out-File -FilePath $ScriptPath -Encoding UTF8 -Force
+
 
 $Action = New-ScheduledTaskAction `
     -Execute "powershell.exe" `
@@ -154,6 +145,7 @@ $Settings = New-ScheduledTaskSettingsSet `
     -StartWhenAvailable `
     -ExecutionTimeLimit (New-TimeSpan -Days 0) `
     -MultipleInstances IgnoreNew
+
 
 $LoggedOnUser = (Get-CimInstance Win32_ComputerSystem).UserName
 
@@ -174,3 +166,4 @@ Register-ScheduledTask `
     -Settings $Settings `
     -Principal $Principal `
     -Force | Out-Null
+
