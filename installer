@@ -130,7 +130,16 @@ $Settings = New-ScheduledTaskSettingsSet `
     -MultipleInstances IgnoreNew `
     -Hidden
 
-$Principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
+$LoggedOnUser = (Get-CimInstance Win32_ComputerSystem).UserName
+
+if (-not $LoggedOnUser) {
+    throw "No interactive user is logged in."
+}
+
+$Principal = New-ScheduledTaskPrincipal `
+    -UserId $LoggedOnUser `
+    -LogonType Interactive `
+    -RunLevel Highest
 
 Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger `
     -Settings $Settings -Principal $Principal -Force | Out-Null
