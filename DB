@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 
 $CurrentVersion = '1.1'
 $IdleMinutes = 90
-$PollSeconds = 60
+$PollSeconds = 600
 
 $BaseUrl = 'https://raw.githubusercontent.com/UHD2026/dailybread/refs/heads/main'
 
