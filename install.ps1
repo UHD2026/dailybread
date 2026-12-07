@@ -1,84 +1,80 @@
 $ErrorActionPreference = 'Stop'
 
-$InstallerUrl = 'https://raw.githubusercontent.com/UHD2026/dailybread/refs/heads/main/install.ps1'
-
-$TempDir = Join-Path $env:TEMP 'DailyBreadDeploy'
-$InstallerPath = Join-Path $TempDir 'install.ps1'
-
-Write-Output 'Starting DailyBread deployment...'
+$TaskName = 'DailyBread - User Monitor'
+$InstallDir = Join-Path $env:ProgramFiles 'DailyBread'
+$AppPath = Join-Path $InstallDir 'DailyBread.ps1'
+$DbUrl = 'https://raw.githubusercontent.com/UHD2026/dailybread/refs/heads/main/DB'
+$TempFile = Join-Path $env:TEMP ("DB-{0}.tmp" -f [guid]::NewGuid())
 
 try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-    # Confirm SYSTEM execution
-    $Identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $Username = $Identity.Name
+    New-Item -Path $InstallDir -ItemType Directory -Force | Out-Null
 
-    Write-Output "Execution identity: $Username"
+    Invoke-WebRequest -Uri $DbUrl -OutFile $TempFile -UseBasicParsing -TimeoutSec 30
 
-    if ($Username -ne 'NT AUTHORITY\SYSTEM') {
-        throw 'Deployment must run as NT AUTHORITY\SYSTEM.'
+    $Content = Get-Content -Path $TempFile -Raw
+
+    if ([string]::IsNullOrWhiteSpace($Content) -or $Content.Trim() -in @('main','pending')) {
+        throw 'Invalid or empty DB application.'
     }
 
-    # Prepare temporary directory
-    New-Item -Path $TempDir -ItemType Directory -Force |
-        Out-Null
+    $Tokens = $null
+    $ParseErrors = $null
 
-    # Enable TLS 1.2 for Windows PowerShell 5.1
-    [Net.ServicePointManager]::SecurityProtocol = `
-        [Net.SecurityProtocolType]::Tls12
+    [System.Management.Automation.Language.Parser]::ParseFile(
+        $TempFile, [ref]$Tokens, [ref]$ParseErrors
+    ) | Out-Null
 
-    # Download installer
-    Write-Output 'Downloading DailyBread installer...'
-
-    Invoke-WebRequest `
-        -Uri $InstallerUrl `
-        -OutFile $InstallerPath `
-        -UseBasicParsing `
-        -TimeoutSec 30
-
-    # Validate downloaded content
-    $Content = Get-Content -Path $InstallerPath -Raw
-
-    if ([string]::IsNullOrWhiteSpace($Content)) {
-        throw 'Downloaded installer is empty.'
+    if ($ParseErrors.Count -gt 0) {
+        throw "Syntax error: $($ParseErrors[0].Message)"
     }
 
-    if ($Content.Trim() -eq 'pending') {
-        throw 'GitHub installer is still a placeholder. Deployment aborted.'
+    Move-Item -Path $TempFile -Destination $AppPath -Force
+
+    $PowerShellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+
+    $Action = New-ScheduledTaskAction `
+        -Execute $PowerShellExe `
+        -Argument "-NoProfile -WindowStyle Hidden -File `"$AppPath`""
+
+    $Trigger = New-ScheduledTaskTrigger -AtLogOn
+
+    $TaskPrincipal = New-ScheduledTaskPrincipal `
+        -GroupId 'BUILTIN\Users' `
+        -LogonType Group `
+        -RunLevel Limited
+
+    $Settings = New-ScheduledTaskSettingsSet `
+        -MultipleInstances Parallel `
+        -StartWhenAvailable `
+        -ExecutionTimeLimit ([TimeSpan]::Zero)
+
+    Register-ScheduledTask `
+        -TaskName $TaskName `
+        -Action $Action `
+        -Trigger $Trigger `
+        -Principal $TaskPrincipal `
+        -Settings $Settings `
+        -Description 'DailyBread user-session monitor.' `
+        -Force | Out-Null
+
+    if (-not (Test-Path $AppPath)) {
+        throw 'Application installation verification failed.'
     }
 
-    if ($Content -notmatch 'Register-ScheduledTask') {
-        throw 'Installer validation failed: expected installer content was not found.'
+    if (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) {
+        throw 'Scheduled task registration failed.'
     }
-
-    Write-Output 'Installer downloaded and basic validation passed.'
-
-    # Execute installer
-    Write-Output 'Executing DailyBread installer...'
-
-    & $InstallerPath
-
-    if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
-        throw "Installer returned exit code $LASTEXITCODE."
-    }
-
-    Write-Output 'DailyBread deployment completed.'
 
     exit 0
-
 }
 catch {
-
-    Write-Output "DAILYBREAD DEPLOYMENT FAILED: $($_.Exception.Message)"
-
+    Write-Error $_.Exception.Message
     exit 1
-
 }
 finally {
-
-    # Clean up downloaded installer
-    if (Test-Path $TempDir) {
-        Remove-Item $TempDir -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path $TempFile) {
+        Remove-Item $TempFile -Force -ErrorAction SilentlyContinue
     }
-
 }
