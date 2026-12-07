@@ -1,1 +1,161 @@
-main
+
+$ErrorActionPreference = 'Stop'
+
+$CurrentVersion = '1.1'
+$IdleMinutes = 90
+$PollSeconds = 60
+
+$BaseUrl = 'https://raw.githubusercontent.com/UHD2026/dailybread/refs/heads/main'
+
+$ReadyUrl = "$BaseUrl/ready.txt"
+$VersionUrl = "$BaseUrl/version.txt"
+$DestinationUrl = 'https://www.twitch.tv/akabreadley'
+
+$LogDir = Join-Path $env:LOCALAPPDATA 'DailyBread'
+$LogFile = Join-Path $LogDir 'DailyBread.log'
+
+New-Item -Path $LogDir -ItemType Directory -Force | Out-Null
+
+# User inactivity detection
+if (-not ('DBIdleMonitor' -as [type])) {
+    Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class DBIdleMonitor
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LASTINPUTINFO
+    {
+        public uint cbSize;
+        public uint dwTime;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+
+    public static uint GetIdleMilliseconds()
+    {
+        LASTINPUTINFO info = new LASTINPUTINFO();
+        info.cbSize = (uint)Marshal.SizeOf(info);
+
+        if (!GetLastInputInfo(ref info))
+            throw new Exception("Unable to retrieve user input state.");
+
+        return unchecked((uint)Environment.TickCount - info.dwTime);
+    }
+}
+'@
+}
+
+function Write-Log {
+    param([string]$Message)
+
+    $Entry = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $Message"
+    Add-Content -Path $LogFile -Value $Entry
+}
+
+function Get-RemoteStatus {
+    try {
+        $Response = Invoke-WebRequest `
+            -Uri $ReadyUrl `
+            -UseBasicParsing `
+            -TimeoutSec 10 `
+            -Headers @{'Cache-Control'='no-cache'}
+
+        $Status = $Response.Content.Trim().ToUpperInvariant()
+
+        if ($Status -notin @('GO', 'STOP', 'PAUSE')) {
+            throw 'Unrecognized remote status.'
+        }
+
+        return $Status
+    }
+    catch {
+        Write-Log "Remote status unavailable: $($_.Exception.Message)"
+        return 'UNKNOWN'
+    }
+}
+
+function Check-Version {
+    try {
+        $Response = Invoke-WebRequest `
+            -Uri $VersionUrl `
+            -UseBasicParsing `
+            -TimeoutSec 10
+
+        $RemoteVersion = $Response.Content.Trim()
+
+        $Local = [version]$CurrentVersion
+        $Remote = [version]$RemoteVersion
+
+        if ($Remote -gt $Local) {
+            Write-Log "New version available: $Remote (installed: $Local)."
+        }
+        else {
+            Write-Log "Version check complete. Installed: $Local."
+        }
+    }
+    catch {
+        Write-Log "Version check failed: $($_.Exception.Message)"
+    }
+}
+
+# Startup
+Write-Log "DailyBread $CurrentVersion starting."
+Write-Log "User: $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+
+Check-Version
+
+$PreviousStatus = 'UNKNOWN'
+$EligibleThisPeriod = $false
+
+# Main monitoring loop
+while ($true) {
+    try {
+        $Status = Get-RemoteStatus
+
+        if ($Status -eq 'UNKNOWN') {
+            Start-Sleep -Seconds $PollSeconds
+            continue
+        }
+
+        if ($Status -ne $PreviousStatus) {
+            Write-Log "Remote status changed: $PreviousStatus -> $Status."
+            $PreviousStatus = $Status
+        }
+
+        switch ($Status) {
+
+            'STOP' {
+                $EligibleThisPeriod = $false
+            }
+
+            'PAUSE' {
+                $EligibleThisPeriod = $false
+            }
+
+            'GO' {
+                if (-not $EligibleThisPeriod) {
+
+                    $IdleMilliseconds = [DBIdleMonitor]::GetIdleMilliseconds()
+                    $IdleTime = [TimeSpan]::FromMilliseconds($IdleMilliseconds)
+
+                    if ($IdleTime.TotalMinutes -ge $IdleMinutes) {
+
+                        Write-Log "User eligible after $([math]::Floor($IdleTime.TotalMinutes)) minutes of inactivity."
+
+                        Write-Log "User notification required. Destination: $DestinationUrl"
+
+                        $EligibleThisPeriod = $true
+                    }
+                }
+            }
+        }
+    }
+    catch {
+        Write-Log "Monitoring error: $($_.Exception.Message)"
+    }
+
+    Start-Sleep -Seconds $PollSeconds
+}
