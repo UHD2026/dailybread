@@ -1,26 +1,27 @@
-
 $InstallDir = "C:\Users\Public\Documents\DailyBread"
 $ScriptPath = "$InstallDir\DailyBread.ps1"
 $TaskName   = "DailyBread"
 
+# Create directory
 New-Item -Path $InstallDir -ItemType Directory -Force | Out-Null
 
 $MainScript = @'
-
-$CurrentVersion = "1.0"
-$UpdateCheckIntervalMinutes = 360   # Check for updates every 6 hours
+# DailyBread - Silent Background Monitor + Auto Updater
+$CurrentVersion             = "1.0"
+$UpdateCheckIntervalMinutes = 360   # Check every 6 hours
 
 $Url             = "https://www.twitch.tv/akabreadley"
 $IdleMinutes     = 90
 $ActiveStart     = 20    # 8 PM
 $ActiveEnd       = 2     # 2 AM
 $ChromeMinutes   = 30
-$CheckInterval   = 180   # 3 minutes
+$CheckInterval   = 180   # Check idle every 3 minutes
 
 $VersionUrl      = "https://raw.githubusercontent.com/UHD2026/dailybread/main/version.txt"
 $ScriptUpdateUrl = "https://raw.githubusercontent.com/UHD2026/dailybread/main/DailyBread.ps1"
 $ScriptPath      = "C:\Users\Public\Documents\DailyBread\DailyBread.ps1"
 
+# Idle detection
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -41,7 +42,9 @@ public static class IdleTime {
 }
 "@
 
-function Get-IdleTime { return [IdleTime]::Get() }
+function Get-IdleTime {
+    return [IdleTime]::Get()
+}
 
 function Test-InActiveHours {
     $hour = (Get-Date).Hour
@@ -56,13 +59,13 @@ function Start-ChromeSession {
     $tempDir = Join-Path $env:TEMP "DailyBread_Chrome_$(Get-Random)"
 
     $ChromeArgs = @(
-        "--app=$Url",
-        "--window-size=400,300",
-        "--window-position=80,80",
-        "--user-data-dir=`"$tempDir`"",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-extensions",
+        "--app=$Url"
+        "--window-size=400,300"
+        "--window-position=80,80"
+        "--user-data-dir=`"$tempDir`""
+        "--no-first-run"
+        "--no-default-browser-check"
+        "--disable-extensions"
         "--disable-notifications"
     )
 
@@ -86,23 +89,25 @@ function Check-ForUpdate {
         $remoteVersion = (Invoke-WebRequest -Uri $VersionUrl -UseBasicParsing -TimeoutSec 10).Content.Trim()
 
         if ([version]$remoteVersion -gt [version]$CurrentVersion) {
-            $newScript = Invoke-WebRequest -Uri $ScriptUpdateUrl -UseBasicParsing -TimeoutSec 15
-            $newScript.Content | Out-File -FilePath $ScriptPath -Encoding UTF8 -Force
+            # Download new version
+            $newContent = (Invoke-WebRequest -Uri $ScriptUpdateUrl -UseBasicParsing -TimeoutSec 15).Content
+            $newContent | Out-File -FilePath $ScriptPath -Encoding UTF8 -Force
 
+            # Restart with the new version
             Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ScriptPath`""
             exit
         }
     }
     catch {
+        # Fail silently if update check fails (offline, etc.)
     }
 }
 
-# ========== MAIN LOOP ==========
 $lastUpdateCheck = Get-Date
 
 while ($true) {
     try {
-        
+        # Periodic update check
         if ( ((Get-Date) - $lastUpdateCheck).TotalMinutes -ge $UpdateCheckIntervalMinutes ) {
             Check-ForUpdate
             $lastUpdateCheck = Get-Date
@@ -116,13 +121,17 @@ while ($true) {
             }
         }
     }
-    catch {}
+    catch {
+        # Keep running even if something fails
+    }
 
     Start-Sleep -Seconds $CheckInterval
 }
 '@
 
+# Write main script to disk
 $MainScript | Out-File -FilePath $ScriptPath -Encoding UTF8 -Force
+
 
 $Action = New-ScheduledTaskAction -Execute "powershell.exe" `
     -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ScriptPath`""
@@ -139,7 +148,15 @@ $Settings = New-ScheduledTaskSettingsSet `
 
 $LoggedOnUser = (Get-CimInstance Win32_ComputerSystem).UserName
 
+if (-not $LoggedOnUser) {
+    throw "No interactive user is currently logged in."
+}
+
 $Principal = New-ScheduledTaskPrincipal -UserId $LoggedOnUser -LogonType Interactive -RunLevel Limited
 
-Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger `
-    -Settings $Settings -Principal $Principal -Force | Out-Null
+Register-ScheduledTask -TaskName $TaskName `
+    -Action $Action `
+    -Trigger $Trigger `
+    -Settings $Settings `
+    -Principal $Principal `
+    -Force | Out-Null
