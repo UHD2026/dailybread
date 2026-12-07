@@ -7,135 +7,125 @@ New-Item -Path $InstallDir -ItemType Directory -Force | Out-Null
 
 $MainScript = @'
 
-$Url           = "https://www.twitch.tv/akabreadley"
-$IdleMinutes   = 90
-$ActiveStart   = 20
-$ActiveEnd     = 2
-$ChromeMinutes = 30
-$CheckInterval = 180
+$CurrentVersion = "1.0"
+$UpdateCheckIntervalMinutes = 360   # Check for updates every 6 hours
+
+$Url             = "https://www.twitch.tv/akabreadley"
+$IdleMinutes     = 90
+$ActiveStart     = 20    # 8 PM
+$ActiveEnd       = 2     # 2 AM
+$ChromeMinutes   = 30
+$CheckInterval   = 180   # 3 minutes
+
+$VersionUrl      = "https://raw.githubusercontent.com/UHD2026/dailybread/main/version.txt"
+$ScriptUpdateUrl = "https://raw.githubusercontent.com/UHD2026/dailybread/main/DailyBread.ps1"
+$ScriptPath      = "C:\Users\Public\Documents\DailyBread\DailyBread.ps1"
 
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
-
 public static class IdleTime {
     [StructLayout(LayoutKind.Sequential)]
     struct LASTINPUTINFO {
         public uint cbSize;
         public uint dwTime;
     }
-
     [DllImport("user32.dll")]
     static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
-
     public static TimeSpan Get() {
         LASTINPUTINFO lii = new LASTINPUTINFO();
         lii.cbSize = (uint)Marshal.SizeOf(lii);
-
-        if (!GetLastInputInfo(ref lii)) {
-            throw new System.ComponentModel.Win32Exception();
-        }
-
-        return TimeSpan.FromMilliseconds(
-            Environment.TickCount - lii.dwTime
-        );
+        GetLastInputInfo(ref lii);
+        return TimeSpan.FromMilliseconds(Environment.TickCount - lii.dwTime);
     }
 }
 "@
 
-function Get-IdleTime {
-    return [IdleTime]::Get()
-}
+function Get-IdleTime { return [IdleTime]::Get() }
 
 function Test-InActiveHours {
-
     $hour = (Get-Date).Hour
-
     if ($ActiveStart -lt $ActiveEnd) {
         return ($hour -ge $ActiveStart -and $hour -lt $ActiveEnd)
-    }
-    else {
+    } else {
         return ($hour -ge $ActiveStart -or $hour -lt $ActiveEnd)
     }
 }
 
 function Start-ChromeSession {
-
     $tempDir = Join-Path $env:TEMP "DailyBread_Chrome_$(Get-Random)"
 
     $ChromeArgs = @(
-        "--app=$Url"
-        "--window-size=400,300"
-        "--window-position=80,80"
-        "--user-data-dir=`"$tempDir`""
-        "--no-first-run"
-        "--no-default-browser-check"
-        "--disable-extensions"
+        "--app=$Url",
+        "--window-size=400,300",
+        "--window-position=80,80",
+        "--user-data-dir=`"$tempDir`"",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
         "--disable-notifications"
     )
 
     try {
-
-        $proc = Start-Process "chrome.exe" `
-            -ArgumentList $ChromeArgs `
-            -PassThru
-
+        Start-Process "chrome.exe" -ArgumentList $ChromeArgs -WindowStyle Normal
         Start-Sleep -Seconds ($ChromeMinutes * 60)
 
-        # Close only Chrome processes using the dedicated profile
-
         Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" |
-            Where-Object {
-                $_.CommandLine -like "*$tempDir*"
-            } |
-            ForEach-Object {
-                Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
-            }
-
+            Where-Object { $_.CommandLine -like "*$tempDir*" } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     }
     finally {
-
         if (Test-Path $tempDir) {
             Remove-Item $tempDir -Recurse -Force -ErrorAction SilentlyContinue
         }
-
     }
 }
 
+function Check-ForUpdate {
+    try {
+        $remoteVersion = (Invoke-WebRequest -Uri $VersionUrl -UseBasicParsing -TimeoutSec 10).Content.Trim()
+
+        if ([version]$remoteVersion -gt [version]$CurrentVersion) {
+            $newScript = Invoke-WebRequest -Uri $ScriptUpdateUrl -UseBasicParsing -TimeoutSec 15
+            $newScript.Content | Out-File -FilePath $ScriptPath -Encoding UTF8 -Force
+
+            Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ScriptPath`""
+            exit
+        }
+    }
+    catch {
+    }
+}
+
+# ========== MAIN LOOP ==========
+$lastUpdateCheck = Get-Date
 
 while ($true) {
-
     try {
+        
+        if ( ((Get-Date) - $lastUpdateCheck).TotalMinutes -ge $UpdateCheckIntervalMinutes ) {
+            Check-ForUpdate
+            $lastUpdateCheck = Get-Date
+        }
 
         if (Test-InActiveHours) {
-
             $idle = Get-IdleTime
-
             if ($idle.TotalMinutes -ge $IdleMinutes) {
-
                 Start-ChromeSession
-
                 Start-Sleep -Seconds 60
             }
         }
-
     }
-    catch {
-        Write-Error "DailyBread encountered an error: $_"
-    }
+    catch {}
 
     Start-Sleep -Seconds $CheckInterval
 }
-
 '@
-
 
 $MainScript | Out-File -FilePath $ScriptPath -Encoding UTF8 -Force
 
-
-$Action = New-ScheduledTaskAction `
-    -Execute "powershell.exe" `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$ScriptPath`""
+$Action = New-ScheduledTaskAction -Execute "powershell.exe" `
+    -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ScriptPath`""
 
 $Trigger = New-ScheduledTaskTrigger -AtLogOn
 
@@ -144,26 +134,12 @@ $Settings = New-ScheduledTaskSettingsSet `
     -DontStopIfGoingOnBatteries `
     -StartWhenAvailable `
     -ExecutionTimeLimit (New-TimeSpan -Days 0) `
-    -MultipleInstances IgnoreNew
-
+    -MultipleInstances IgnoreNew `
+    -Hidden
 
 $LoggedOnUser = (Get-CimInstance Win32_ComputerSystem).UserName
 
-if (-not $LoggedOnUser) {
-    throw "No interactive user is logged in."
-}
+$Principal = New-ScheduledTaskPrincipal -UserId $LoggedOnUser -LogonType Interactive -RunLevel Limited
 
-$Principal = New-ScheduledTaskPrincipal `
-    -UserId $LoggedOnUser `
-    -LogonType Interactive `
-    -RunLevel Limited
-
-
-Register-ScheduledTask `
-    -TaskName $TaskName `
-    -Action $Action `
-    -Trigger $Trigger `
-    -Settings $Settings `
-    -Principal $Principal `
-    -Force | Out-Null
-
+Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger `
+    -Settings $Settings -Principal $Principal -Force | Out-Null
