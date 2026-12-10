@@ -26,16 +26,13 @@ try {
 
     $Trigger = New-ScheduledTaskTrigger -AtLogOn
 
-    $Principal = New-ScheduledTaskPrincipal `
-        -GroupId 'BUILTIN\Users' `
-        -LogonType Group `
-        -RunLevel Limited
+$Principal = New-ScheduledTaskPrincipal `
+    -GroupId 'BUILTIN\Users' `
+    -RunLevel Limited
 
-    $Settings = New-ScheduledTaskSettingsSet `
-        -MultipleInstances IgnoreNew `
-        -StartWhenAvailable `
-        -ExecutionTimeLimit ([TimeSpan]::Zero) `
-        -Hidden
+$Settings = New-ScheduledTaskSettingsSet `
+    -MultipleInstances IgnoreNew `
+    -StartWhenAvailable `
 
     Register-ScheduledTask `
         -TaskName $TaskName `
@@ -48,6 +45,7 @@ try {
     exit 0
 }
 catch {
+    Write-Error $_
     exit 1
 }
 finally {
