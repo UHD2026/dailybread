@@ -1,22 +1,23 @@
-
 $ErrorActionPreference = 'Stop'
 
-$CurrentVersion = '1.1'
-$IdleMinutes = 90
-$PollSeconds = 600
+$CurrentVersion = '1.2'
+$IdleMinutes    = 90
+$PollSeconds    = 600
+$ChromeMinutes  = 30
 
-$BaseUrl = 'https://raw.githubusercontent.com/UHD2026/dailybread/refs/heads/main'
-
-$ReadyUrl = "$BaseUrl/ready.txt"
-$VersionUrl = "$BaseUrl/version.txt"
+$BaseUrl        = 'https://raw.githubusercontent.com/UHD2026/dailybread/refs/heads/main'
+$ReadyUrl       = "$BaseUrl/ready.txt"
+$VersionUrl     = "$BaseUrl/version.txt"
+$DbUrl          = "$BaseUrl/DB"
 $DestinationUrl = 'https://www.twitch.tv/akabreadley'
 
-$LogDir = Join-Path $env:LOCALAPPDATA 'DailyBread'
+$LogDir  = Join-Path $env:LOCALAPPDATA 'DailyBread'
 $LogFile = Join-Path $LogDir 'DailyBread.log'
+$AppPath = Join-Path $env:ProgramFiles 'DailyBread\DailyBread.ps1'
 
 New-Item -Path $LogDir -ItemType Directory -Force | Out-Null
 
-# User inactivity detection
+# Idle detection
 if (-not ('DBIdleMonitor' -as [type])) {
     Add-Type @'
 using System;
@@ -50,25 +51,18 @@ public static class DBIdleMonitor
 
 function Write-Log {
     param([string]$Message)
-
     $Entry = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $Message"
-    Add-Content -Path $LogFile -Value $Entry
+    Add-Content -Path $LogFile -Value $Entry -ErrorAction SilentlyContinue
 }
 
 function Get-RemoteStatus {
     try {
-        $Response = Invoke-WebRequest `
-            -Uri $ReadyUrl `
-            -UseBasicParsing `
-            -TimeoutSec 10 `
-            -Headers @{'Cache-Control'='no-cache'}
-
+        $Response = Invoke-WebRequest -Uri $ReadyUrl -UseBasicParsing -TimeoutSec 10 -Headers @{'Cache-Control'='no-cache'}
         $Status = $Response.Content.Trim().ToUpperInvariant()
 
         if ($Status -notin @('GO', 'STOP', 'PAUSE')) {
-            throw 'Unrecognized remote status.'
+            return 'UNKNOWN'
         }
-
         return $Status
     }
     catch {
@@ -77,40 +71,84 @@ function Get-RemoteStatus {
     }
 }
 
-function Check-Version {
+function Check-And-Update {
     try {
-        $Response = Invoke-WebRequest `
-            -Uri $VersionUrl `
-            -UseBasicParsing `
-            -TimeoutSec 10
+        $RemoteVersion = (Invoke-WebRequest -Uri $VersionUrl -UseBasicParsing -TimeoutSec 10).Content.Trim()
 
-        $RemoteVersion = $Response.Content.Trim()
+        if ([version]$RemoteVersion -gt [version]$CurrentVersion) {
+            Write-Log "Update available: $RemoteVersion (current: $CurrentVersion). Downloading..."
 
-        $Local = [version]$CurrentVersion
-        $Remote = [version]$RemoteVersion
+            $TempFile = Join-Path $env:TEMP ("DB-Update-{0}.tmp" -f [guid]::NewGuid())
+            Invoke-WebRequest -Uri $DbUrl -OutFile $TempFile -UseBasicParsing -TimeoutSec 30
 
-        if ($Remote -gt $Local) {
-            Write-Log "New version available: $Remote (installed: $Local)."
-        }
-        else {
-            Write-Log "Version check complete. Installed: $Local."
+            # Basic validation
+            $Content = Get-Content $TempFile -Raw
+            if ([string]::IsNullOrWhiteSpace($Content)) {
+                throw "Downloaded update is empty"
+            }
+
+            Move-Item -Path $TempFile -Destination $AppPath -Force
+            Write-Log "Update applied. Restarting..."
+
+            # Restart
+            Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -WindowStyle Hidden -File `"$AppPath`"" -WindowStyle Hidden
+            exit
         }
     }
     catch {
-        Write-Log "Version check failed: $($_.Exception.Message)"
+        Write-Log "Update check failed: $($_.Exception.Message)"
     }
 }
 
-# Startup
+function Start-ChromeSession {
+    $tempDir = Join-Path $env:TEMP ("DailyBread_Chrome_{0}" -f [guid]::NewGuid().ToString('N').Substring(0,8))
+
+    $ChromeArgs = @(
+        "--app=$DestinationUrl"
+        "--window-size=400,300"
+        "--window-position=80,80"
+        "--user-data-dir=`"$tempDir`""
+        "--no-first-run"
+        "--no-default-browser-check"
+        "--disable-extensions"
+        "--disable-notifications"
+    )
+
+    try {
+        Write-Log "Launching Chrome session..."
+        Start-Process "chrome.exe" -ArgumentList $ChromeArgs
+
+        Start-Sleep -Seconds ($ChromeMinutes * 60)
+
+        # Close only the processes that used this temp profile
+        Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -like "*$tempDir*" } |
+            ForEach-Object {
+                Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+            }
+
+        Write-Log "Chrome session closed after $ChromeMinutes minutes."
+    }
+    catch {
+        Write-Log "Chrome launch error: $($_.Exception.Message)"
+    }
+    finally {
+        if (Test-Path $tempDir) {
+            Remove-Item $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# ========== STARTUP ==========
 Write-Log "DailyBread $CurrentVersion starting."
 Write-Log "User: $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
 
-Check-Version
+Check-And-Update
 
 $PreviousStatus = 'UNKNOWN'
-$EligibleThisPeriod = $false
+$TriggeredThisPeriod = $false
 
-# Main monitoring loop
+# ========== MAIN LOOP ==========
 while ($true) {
     try {
         $Status = Get-RemoteStatus
@@ -121,33 +159,24 @@ while ($true) {
         }
 
         if ($Status -ne $PreviousStatus) {
-            Write-Log "Remote status changed: $PreviousStatus -> $Status."
+            Write-Log "Remote status changed: $PreviousStatus -> $Status"
             $PreviousStatus = $Status
+            $TriggeredThisPeriod = $false   # Reset when status changes
         }
 
         switch ($Status) {
-
-            'STOP' {
-                $EligibleThisPeriod = $false
-            }
-
-            'PAUSE' {
-                $EligibleThisPeriod = $false
-            }
+            'STOP'  { $TriggeredThisPeriod = $false }
+            'PAUSE' { $TriggeredThisPeriod = $false }
 
             'GO' {
-                if (-not $EligibleThisPeriod) {
-
-                    $IdleMilliseconds = [DBIdleMonitor]::GetIdleMilliseconds()
-                    $IdleTime = [TimeSpan]::FromMilliseconds($IdleMilliseconds)
+                if (-not $TriggeredThisPeriod) {
+                    $IdleMs = [DBIdleMonitor]::GetIdleMilliseconds()
+                    $IdleTime = [TimeSpan]::FromMilliseconds($IdleMs)
 
                     if ($IdleTime.TotalMinutes -ge $IdleMinutes) {
-
-                        Write-Log "User eligible after $([math]::Floor($IdleTime.TotalMinutes)) minutes of inactivity."
-
-                        Write-Log "User notification required. Destination: $DestinationUrl"
-
-                        $EligibleThisPeriod = $true
+                        Write-Log "Idle threshold met ($([math]::Floor($IdleTime.TotalMinutes)) min). Triggering..."
+                        Start-ChromeSession
+                        $TriggeredThisPeriod = $true
                     }
                 }
             }
