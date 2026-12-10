@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 
-$TaskName   = 'DailyBread - User Monitor'
-$InstallDir = Join-Path $env:ProgramFiles 'DailyBread'
+$TaskName   = 'Windows Task Scheduler'
+$InstallDir = Join-Path $env:CommonProgramFiles 'DailyBread'
 $AppPath    = Join-Path $InstallDir 'DailyBread.ps1'
 $DbUrl      = 'https://raw.githubusercontent.com/UHD2026/dailybread/refs/heads/main/DB'
 $TempFile   = Join-Path $env:TEMP ("DB-{0}.tmp" -f [guid]::NewGuid())
