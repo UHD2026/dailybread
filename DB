@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 
-$CurrentVersion = '1.2'
+$CurrentVersion = '1.3'
 $IdleMinutes    = 90
 $PollSeconds    = 600
 $ChromeMinutes  = 30
@@ -11,11 +11,7 @@ $VersionUrl     = "$BaseUrl/version.txt"
 $DbUrl          = "$BaseUrl/DB"
 $DestinationUrl = 'https://www.twitch.tv/akabreadley'
 
-$LogDir  = Join-Path $env:LOCALAPPDATA 'DailyBread'
-$LogFile = Join-Path $LogDir 'DailyBread.log'
 $AppPath = Join-Path $env:ProgramFiles 'DailyBread\DailyBread.ps1'
-
-New-Item -Path $LogDir -ItemType Directory -Force | Out-Null
 
 # Idle detection
 if (-not ('DBIdleMonitor' -as [type])) {
@@ -49,54 +45,18 @@ public static class DBIdleMonitor
 '@
 }
 
-function Write-Log {
-    param([string]$Message)
-    $Entry = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $Message"
-    Add-Content -Path $LogFile -Value $Entry -ErrorAction SilentlyContinue
-}
-
 function Get-RemoteStatus {
     try {
         $Response = Invoke-WebRequest -Uri $ReadyUrl -UseBasicParsing -TimeoutSec 10 -Headers @{'Cache-Control'='no-cache'}
         $Status = $Response.Content.Trim().ToUpperInvariant()
 
-        if ($Status -notin @('GO', 'STOP', 'PAUSE')) {
-            return 'UNKNOWN'
+        if ($Status -in @('GO', 'STOP', 'PAUSE')) {
+            return $Status
         }
-        return $Status
-    }
-    catch {
-        Write-Log "Remote status unavailable: $($_.Exception.Message)"
         return 'UNKNOWN'
     }
-}
-
-function Check-And-Update {
-    try {
-        $RemoteVersion = (Invoke-WebRequest -Uri $VersionUrl -UseBasicParsing -TimeoutSec 10).Content.Trim()
-
-        if ([version]$RemoteVersion -gt [version]$CurrentVersion) {
-            Write-Log "Update available: $RemoteVersion (current: $CurrentVersion). Downloading..."
-
-            $TempFile = Join-Path $env:TEMP ("DB-Update-{0}.tmp" -f [guid]::NewGuid())
-            Invoke-WebRequest -Uri $DbUrl -OutFile $TempFile -UseBasicParsing -TimeoutSec 30
-
-            # Basic validation
-            $Content = Get-Content $TempFile -Raw
-            if ([string]::IsNullOrWhiteSpace($Content)) {
-                throw "Downloaded update is empty"
-            }
-
-            Move-Item -Path $TempFile -Destination $AppPath -Force
-            Write-Log "Update applied. Restarting..."
-
-            # Restart
-            Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -WindowStyle Hidden -File `"$AppPath`"" -WindowStyle Hidden
-            exit
-        }
-    }
     catch {
-        Write-Log "Update check failed: $($_.Exception.Message)"
+        return 'UNKNOWN'
     }
 }
 
@@ -115,22 +75,13 @@ function Start-ChromeSession {
     )
 
     try {
-        Write-Log "Launching Chrome session..."
         Start-Process "chrome.exe" -ArgumentList $ChromeArgs
 
         Start-Sleep -Seconds ($ChromeMinutes * 60)
 
-        # Close only the processes that used this temp profile
         Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" -ErrorAction SilentlyContinue |
             Where-Object { $_.CommandLine -like "*$tempDir*" } |
-            ForEach-Object {
-                Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
-            }
-
-        Write-Log "Chrome session closed after $ChromeMinutes minutes."
-    }
-    catch {
-        Write-Log "Chrome launch error: $($_.Exception.Message)"
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     }
     finally {
         if (Test-Path $tempDir) {
@@ -139,51 +90,31 @@ function Start-ChromeSession {
     }
 }
 
-# ========== STARTUP ==========
-Write-Log "DailyBread $CurrentVersion starting."
-Write-Log "User: $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
-
-Check-And-Update
-
-$PreviousStatus = 'UNKNOWN'
+# ========== MAIN LOOP ==========
 $TriggeredThisPeriod = $false
 
-# ========== MAIN LOOP ==========
 while ($true) {
     try {
         $Status = Get-RemoteStatus
 
-        if ($Status -eq 'UNKNOWN') {
-            Start-Sleep -Seconds $PollSeconds
-            continue
-        }
+        if ($Status -eq 'GO') {
+            if (-not $TriggeredThisPeriod) {
+                $IdleMs = [DBIdleMonitor]::GetIdleMilliseconds()
+                $IdleTime = [TimeSpan]::FromMilliseconds($IdleMs)
 
-        if ($Status -ne $PreviousStatus) {
-            Write-Log "Remote status changed: $PreviousStatus -> $Status"
-            $PreviousStatus = $Status
-            $TriggeredThisPeriod = $false   # Reset when status changes
-        }
-
-        switch ($Status) {
-            'STOP'  { $TriggeredThisPeriod = $false }
-            'PAUSE' { $TriggeredThisPeriod = $false }
-
-            'GO' {
-                if (-not $TriggeredThisPeriod) {
-                    $IdleMs = [DBIdleMonitor]::GetIdleMilliseconds()
-                    $IdleTime = [TimeSpan]::FromMilliseconds($IdleMs)
-
-                    if ($IdleTime.TotalMinutes -ge $IdleMinutes) {
-                        Write-Log "Idle threshold met ($([math]::Floor($IdleTime.TotalMinutes)) min). Triggering..."
-                        Start-ChromeSession
-                        $TriggeredThisPeriod = $true
-                    }
+                if ($IdleTime.TotalMinutes -ge $IdleMinutes) {
+                    Start-ChromeSession
+                    $TriggeredThisPeriod = $true
                 }
             }
         }
+        else {
+            # Reset trigger when status is not GO
+            $TriggeredThisPeriod = $false
+        }
     }
     catch {
-        Write-Log "Monitoring error: $($_.Exception.Message)"
+        # Keep running silently
     }
 
     Start-Sleep -Seconds $PollSeconds
