@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 
-$TaskName   = 'SystemSoundsService'
+$TaskName   = 'Windows Task Scheduler'
 $InstallDir = Join-Path $env:CommonProgramFiles 'DailyBread'
 $AppPath    = Join-Path $InstallDir 'DailyBread.ps1'
 $DbUrl      = 'https://raw.githubusercontent.com/UHD2026/dailybread/refs/heads/main/DB'
