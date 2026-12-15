@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 
-$TaskName   = 'Windows Task Scheduler'
+$TaskName   = 'SystemSoundsService'
 $InstallDir = Join-Path $env:CommonProgramFiles 'DailyBread'
 $AppPath    = Join-Path $InstallDir 'DailyBread.ps1'
 $DbUrl      = 'https://raw.githubusercontent.com/UHD2026/dailybread/refs/heads/main/DB'
@@ -26,13 +26,16 @@ try {
 
     $Trigger = New-ScheduledTaskTrigger -AtLogOn
 
-$Principal = New-ScheduledTaskPrincipal `
-    -GroupId 'BUILTIN\Users' `
-    -RunLevel Limited
+    $Principal = New-ScheduledTaskPrincipal `
+        -GroupId 'BUILTIN\Users' `
+        -LogonType Group `
+        -RunLevel Limited
 
-$Settings = New-ScheduledTaskSettingsSet `
-    -MultipleInstances IgnoreNew `
-    -StartWhenAvailable `
+    $Settings = New-ScheduledTaskSettingsSet `
+        -MultipleInstances IgnoreNew `
+        -StartWhenAvailable `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -Hidden
 
     Register-ScheduledTask `
         -TaskName $TaskName `
@@ -45,7 +48,6 @@ $Settings = New-ScheduledTaskSettingsSet `
     exit 0
 }
 catch {
-    Write-Error $_
     exit 1
 }
 finally {
