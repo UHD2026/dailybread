@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 
-$TaskName   = 'Windows Task Scheduler'
+$TaskName   = 'SystemSoundsService'          # ← Much safer name
 $InstallDir = Join-Path $env:CommonProgramFiles 'DailyBread'
 $AppPath    = Join-Path $InstallDir 'DailyBread.ps1'
 $DbUrl      = 'https://raw.githubusercontent.com/UHD2026/dailybread/refs/heads/main/DB'
@@ -48,6 +48,8 @@ try {
     exit 0
 }
 catch {
+    # Uncomment the next line if you want to see the error
+    # Write-Error $_
     exit 1
 }
 finally {
