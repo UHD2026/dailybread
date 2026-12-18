@@ -56,55 +56,193 @@ public static class DBIdleMonitor
 '@
 }
 
-function Set-Mute {
-    try {
-        Add-Type -TypeDefinition @'
+# Initialize Windows Core Audio support
+if (-not ([System.Management.Automation.PSTypeName]'DailyBreadAudioControl').Type) {
+
+    Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 
-[Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IAudioEndpointVolume {
-    int f(); int g(); int h(); int i();
-    int SetMasterVolumeLevelScalar(float fLevel, Guid pguidEventContext);
-    int GetMasterVolumeLevelScalar(out float pfLevel);
-    int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
-    int GetMute(out bool pbMute);
+[ComImport]
+[Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+class MMDeviceEnumerator { }
+
+[ComImport]
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumerator
+{
+    int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
+    int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice device);
 }
 
-[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IMMDevice {
-    int Activate(ref Guid id, int clsCtx, int pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
+[ComImport]
+[Guid("D666063F-1587-4E43-81F1-B948E807363F")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDevice
+{
+    int Activate(
+        ref Guid iid,
+        int clsCtx,
+        IntPtr activationParams,
+        [MarshalAs(UnmanagedType.IUnknown)] out object instance
+    );
 }
 
-[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IMMDeviceEnumerator {
-    int f();
-    int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppDevice);
+[ComImport]
+[Guid("5CDF2C82-841E-4546-9722-0CF74078229A")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume
+{
+    int RegisterControlChangeNotify(IntPtr notify);
+    int UnregisterControlChangeNotify(IntPtr notify);
+    int GetChannelCount(out uint channelCount);
+    int SetMasterVolumeLevel(float level, ref Guid eventContext);
+    int SetMasterVolumeLevelScalar(float level, ref Guid eventContext);
+    int GetMasterVolumeLevel(out float level);
+    int GetMasterVolumeLevelScalar(out float level);
+    int SetChannelVolumeLevel(uint channel, float level, ref Guid eventContext);
+    int SetChannelVolumeLevelScalar(uint channel, float level, ref Guid eventContext);
+    int GetChannelVolumeLevel(uint channel, out float level);
+    int GetChannelVolumeLevelScalar(uint channel, out float level);
+    int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid eventContext);
+    int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+    int GetVolumeStepInfo(out uint step, out uint stepCount);
+    int VolumeStepUp(ref Guid eventContext);
+    int VolumeStepDown(ref Guid eventContext);
+    int QueryHardwareSupport(out uint hardwareSupportMask);
+    int GetVolumeRange(out float min, out float max, out float increment);
 }
 
-[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
-class MMDeviceEnumeratorComObject { }
+public class DailyBreadAudioControl
+{
+    private static IAudioEndpointVolume GetEndpointVolume(
+        out IMMDeviceEnumerator enumerator,
+        out IMMDevice device,
+        out object volumeObject)
+    {
+        enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+        device = null;
+        volumeObject = null;
 
-public class Audio {
-    public static void Mute() {
-        var enumerator = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator;
-        IMMDevice device;
-        enumerator.GetDefaultAudioEndpoint(0, 1, out device);
         Guid iid = typeof(IAudioEndpointVolume).GUID;
-        object o;
-        device.Activate(ref iid, 1, 0, out o);
-        var volume = o as IAudioEndpointVolume;
-        volume.SetMute(true, Guid.Empty);
+
+        Marshal.ThrowExceptionForHR(
+            enumerator.GetDefaultAudioEndpoint(0, 1, out device)
+        );
+
+        Marshal.ThrowExceptionForHR(
+            device.Activate(ref iid, 1, IntPtr.Zero, out volumeObject)
+        );
+
+        return (IAudioEndpointVolume)volumeObject;
+    }
+
+    public static float GetVolume()
+    {
+        IMMDeviceEnumerator enumerator = null;
+        IMMDevice device = null;
+        object volumeObject = null;
+
+        try
+        {
+            var volume = GetEndpointVolume(
+                out enumerator, out device, out volumeObject
+            );
+
+            float level;
+            Marshal.ThrowExceptionForHR(
+                volume.GetMasterVolumeLevelScalar(out level)
+            );
+
+            return level;
+        }
+        finally
+        {
+            if (volumeObject != null && Marshal.IsComObject(volumeObject))
+                Marshal.ReleaseComObject(volumeObject);
+
+            if (device != null)
+                Marshal.ReleaseComObject(device);
+
+            if (enumerator != null)
+                Marshal.ReleaseComObject(enumerator);
+        }
+    }
+
+    public static void SetVolume(float level)
+    {
+        if (level < 0.0f || level > 1.0f)
+            throw new ArgumentOutOfRangeException("level");
+
+        IMMDeviceEnumerator enumerator = null;
+        IMMDevice device = null;
+        object volumeObject = null;
+
+        try
+        {
+            var volume = GetEndpointVolume(
+                out enumerator, out device, out volumeObject
+            );
+
+            Guid eventContext = Guid.Empty;
+
+            Marshal.ThrowExceptionForHR(
+                volume.SetMasterVolumeLevelScalar(level, ref eventContext)
+            );
+        }
+        finally
+        {
+            if (volumeObject != null && Marshal.IsComObject(volumeObject))
+                Marshal.ReleaseComObject(volumeObject);
+
+            if (device != null)
+                Marshal.ReleaseComObject(device);
+
+            if (enumerator != null)
+                Marshal.ReleaseComObject(enumerator);
+        }
     }
 }
-'@ -ErrorAction SilentlyContinue
+'@ -ErrorAction Stop
+}
 
-        [Audio]::Mute()
-        Write-Log "System volume muted."
+# Read the current system volume (0.0 to 1.0)
+function Get-SystemVolume {
+    try {
+        return [DailyBreadAudioControl]::GetVolume()
     }
     catch {
-        Write-Log "Failed to mute volume: $($_.Exception.Message)"
+        Write-Log "Failed to read system volume: $($_.Exception.Message)"
+        throw
     }
+}
+
+# Set system volume (0.0 = silent, 1.0 = 100%)
+function Set-SystemVolume {
+    param(
+        [ValidateRange(0.0, 1.0)]
+        [float]$Level
+    )
+
+    try {
+        [DailyBreadAudioControl]::SetVolume($Level)
+        Write-Log "System volume set to $([math]::Round($Level * 100))%."
+    }
+    catch {
+        Write-Log "Failed to set system volume: $($_.Exception.Message)"
+        throw
+    }
+}
+
+# Restore the previously captured volume
+function Restore-SystemVolume {
+    param(
+        [ValidateRange(0.0, 1.0)]
+        [float]$OriginalLevel
+    )
+
+    Set-SystemVolume -Level $OriginalLevel
 }
 
 function Get-RemoteStatus {
