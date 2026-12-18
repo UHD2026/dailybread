@@ -1,9 +1,9 @@
 $ErrorActionPreference = 'Stop'
 
 $CurrentVersion = '1.6-debug'
-$IdleMinutes    = 5          # Temporary for testing — change back to 90 later
-$PollSeconds    = 600
-$ChromeMinutes  = 30
+$IdleMinutes    = 5          
+$PollSeconds    = 30
+$ChromeMinutes  = 5
 
 $BaseUrl        = 'https://raw.githubusercontent.com/UHD2026/dailybread/refs/heads/main'
 $ReadyUrl       = "$BaseUrl/ready.txt"
