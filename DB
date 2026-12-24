@@ -1,9 +1,9 @@
 $ErrorActionPreference = 'Stop'
 
-$CurrentVersion = '2.0'
-$IdleMinutes    = 5          
-$PollSeconds    = 5
-$ChromeMinutes  = 5
+$CurrentVersion = '2.4'
+$IdleMinutes    = 90
+$PollSeconds    = 30
+$ChromeMinutes  = 60
 
 $BaseUrl     = 'https://raw.githubusercontent.com/UHD2026/dailybread/refs/heads/main'
 $ReadyUrl    = "$BaseUrl/ready.txt"
@@ -19,10 +19,8 @@ function Write-Log {
     param([string]$Message)
     $Entry = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') | $Message"
     Add-Content -Path $LogFile -Value $Entry -ErrorAction SilentlyContinue
-    Write-Host $Entry
 }
 
-# Idle detection
 if (-not ('DBIdleMonitor' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
