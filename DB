@@ -1,9 +1,10 @@
 $ErrorActionPreference = 'Stop'
 
-$CurrentVersion = '2.4'
+$CurrentVersion = '2.5'
 $IdleMinutes    = 90
 $PollSeconds    = 30
-$ChromeMinutes  = 60
+$ChromeMinutes  = 180        # 3 hours max
+$ChromeCheckSeconds = 30     # How often to re-check ready.txt while Chrome is open
 
 $BaseUrl     = 'https://raw.githubusercontent.com/UHD2026/dailybread/refs/heads/main'
 $ReadyUrl    = "$BaseUrl/ready.txt"
@@ -110,9 +111,19 @@ function Start-ChromeSession {
 
         Write-Log "Launching Chrome → $Url"
         Start-Process -FilePath $ChromePath -ArgumentList $ChromeArguments -ErrorAction Stop
-        Write-Log "Chrome launched. Duration: $ChromeMinutes min"
+        Write-Log "Chrome launched. Max duration: $ChromeMinutes min (will also close on STOP)"
 
-        Start-Sleep -Seconds ($ChromeMinutes * 60)
+        $EndTime = (Get-Date).AddMinutes($ChromeMinutes)
+
+        while ((Get-Date) -lt $EndTime) {
+            Start-Sleep -Seconds $ChromeCheckSeconds
+
+            $CurrentStatus = Get-RemoteStatus
+            if ($CurrentStatus -ne 'GO') {
+                Write-Log "Remote status changed to $CurrentStatus. Closing Chrome early."
+                break
+            }
+        }
     }
     catch {
         Write-Log "CHROME ERROR: $($_.Exception.Message)"
@@ -136,7 +147,7 @@ function Start-ChromeSession {
 # Startup
 Write-Log "DailyBread $CurrentVersion starting"
 Write-Log "Running as: $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
-Write-Log "Idle threshold: $IdleMinutes min | Poll: $PollSeconds sec"
+Write-Log "Idle threshold: $IdleMinutes min | Poll: $PollSeconds sec | Max Chrome: $ChromeMinutes min"
 
 $TriggeredThisPeriod = $false
 $LastStatus = 'NONE'
