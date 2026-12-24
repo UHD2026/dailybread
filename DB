@@ -1,14 +1,14 @@
 $ErrorActionPreference = 'Stop'
 
-$CurrentVersion = '1.6-debug'
+$CurrentVersion = '2.0'
 $IdleMinutes    = 5          
-$PollSeconds    = 30
+$PollSeconds    = 5
 $ChromeMinutes  = 5
 
-$BaseUrl        = 'https://raw.githubusercontent.com/UHD2026/dailybread/refs/heads/main'
-$ReadyUrl       = "$BaseUrl/ready.txt"
-$UrlFile        = "$BaseUrl/url.txt"
-$FallbackUrl    = 'https://www.twitch.tv/akabreadley'
+$BaseUrl     = 'https://raw.githubusercontent.com/UHD2026/dailybread/refs/heads/main'
+$ReadyUrl    = "$BaseUrl/ready.txt"
+$UrlFile     = "$BaseUrl/url.txt"
+$FallbackUrl = 'https://www.twitch.tv/akabreadley'
 
 $LogDir  = Join-Path $env:LOCALAPPDATA 'DailyBread'
 $LogFile = Join-Path $LogDir 'DailyBread.log'
@@ -19,120 +19,34 @@ function Write-Log {
     param([string]$Message)
     $Entry = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') | $Message"
     Add-Content -Path $LogFile -Value $Entry -ErrorAction SilentlyContinue
+    Write-Host $Entry
 }
 
 # Idle detection
 if (-not ('DBIdleMonitor' -as [type])) {
-    Add-Type @'
+    Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 
-public static class DBIdleMonitor {
+public static class DBIdleMonitor
+{
     [StructLayout(LayoutKind.Sequential)]
-    struct LASTINPUTINFO {
+    private struct LASTINPUTINFO
+    {
         public uint cbSize;
         public uint dwTime;
     }
 
     [DllImport("user32.dll")]
-    static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+    private static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
 
-    public static uint GetIdleMilliseconds() {
+    public static uint GetIdleMilliseconds()
+    {
         LASTINPUTINFO info = new LASTINPUTINFO();
         info.cbSize = (uint)Marshal.SizeOf(info);
         if (!GetLastInputInfo(ref info))
             throw new Exception("Unable to retrieve user input state.");
         return unchecked((uint)Environment.TickCount - info.dwTime);
-    }
-}
-'@
-}
-
-# Audio control
-if (-not ('DailyBreadAudioControl' -as [type])) {
-    Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-
-[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
-class MMDeviceEnumerator { }
-
-[ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IMMDeviceEnumerator {
-    int EnumAudioEndpoints(int dataFlow, int stateMask, out IntPtr devices);
-    int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice device);
-}
-
-[ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IMMDevice {
-    int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object instance);
-}
-
-[ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IAudioEndpointVolume {
-    int RegisterControlChangeNotify(IntPtr notify);
-    int UnregisterControlChangeNotify(IntPtr notify);
-    int GetChannelCount(out uint channelCount);
-    int SetMasterVolumeLevel(float level, ref Guid eventContext);
-    int SetMasterVolumeLevelScalar(float level, ref Guid eventContext);
-    int GetMasterVolumeLevel(out float level);
-    int GetMasterVolumeLevelScalar(out float level);
-    int SetChannelVolumeLevel(uint channel, float level, ref Guid eventContext);
-    int SetChannelVolumeLevelScalar(uint channel, float level, ref Guid eventContext);
-    int GetChannelVolumeLevel(uint channel, out float level);
-    int GetChannelVolumeLevelScalar(uint channel, out float level);
-    int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid eventContext);
-    int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
-    int GetVolumeStepInfo(out uint step, out uint stepCount);
-    int VolumeStepUp(ref Guid eventContext);
-    int VolumeStepDown(ref Guid eventContext);
-    int QueryHardwareSupport(out uint hardwareSupportMask);
-    int GetVolumeRange(out float min, out float max, out float increment);
-}
-
-public class DailyBreadAudioControl {
-    private static IAudioEndpointVolume GetEndpointVolume(out IMMDeviceEnumerator enumerator, out IMMDevice device, out object volumeObject) {
-        enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
-        device = null;
-        volumeObject = null;
-        Guid iid = typeof(IAudioEndpointVolume).GUID;
-        Marshal.ThrowExceptionForHR(enumerator.GetDefaultAudioEndpoint(0, 1, out device));
-        Marshal.ThrowExceptionForHR(device.Activate(ref iid, 1, IntPtr.Zero, out volumeObject));
-        return (IAudioEndpointVolume)volumeObject;
-    }
-
-    public static float GetVolume() {
-        IMMDeviceEnumerator enumerator = null;
-        IMMDevice device = null;
-        object volumeObject = null;
-        try {
-            var volume = GetEndpointVolume(out enumerator, out device, out volumeObject);
-            float level;
-            Marshal.ThrowExceptionForHR(volume.GetMasterVolumeLevelScalar(out level));
-            return level;
-        }
-        finally {
-            if (volumeObject != null && Marshal.IsComObject(volumeObject)) Marshal.ReleaseComObject(volumeObject);
-            if (device != null) Marshal.ReleaseComObject(device);
-            if (enumerator != null) Marshal.ReleaseComObject(enumerator);
-        }
-    }
-
-    public static void SetVolume(float level) {
-        if (level < 0f || level > 1f) throw new ArgumentOutOfRangeException("level");
-        IMMDeviceEnumerator enumerator = null;
-        IMMDevice device = null;
-        object volumeObject = null;
-        try {
-            var volume = GetEndpointVolume(out enumerator, out device, out volumeObject);
-            Guid eventContext = Guid.Empty;
-            Marshal.ThrowExceptionForHR(volume.SetMasterVolumeLevelScalar(level, ref eventContext));
-        }
-        finally {
-            if (volumeObject != null && Marshal.IsComObject(volumeObject)) Marshal.ReleaseComObject(volumeObject);
-            if (device != null) Marshal.ReleaseComObject(device);
-            if (enumerator != null) Marshal.ReleaseComObject(enumerator);
-        }
     }
 }
 '@
@@ -144,7 +58,8 @@ function Get-RemoteStatus {
         $Status = $Response.Content.Trim().ToUpperInvariant()
         if ($Status -in @('GO','STOP','PAUSE')) { return $Status }
         return 'UNKNOWN'
-    } catch { return 'UNKNOWN' }
+    }
+    catch { return 'UNKNOWN' }
 }
 
 function Get-DestinationUrl {
@@ -152,76 +67,83 @@ function Get-DestinationUrl {
         $Response = Invoke-WebRequest -Uri $UrlFile -UseBasicParsing -TimeoutSec 10 -Headers @{'Cache-Control'='no-cache'}
         $Url = $Response.Content.Trim()
         if ($Url -match '^https?://') { return $Url }
-    } catch {}
+    }
+    catch {}
     return $FallbackUrl
 }
 
-function Start-ChromeSession {
-    param([string]$Url)
+function Get-ChromePath {
+    $Command = Get-Command chrome.exe -ErrorAction SilentlyContinue
+    if ($Command) { return $Command.Source }
 
-    $tempDir = Join-Path $env:TEMP ("DailyBread_Chrome_{0}" -f [guid]::NewGuid().ToString('N').Substring(0,8))
-    $originalVolume = $null
-
-    $ChromeArgs = @(
-        "--app=$Url"
-        "--window-size=400,300"
-        "--window-position=80,80"
-        "--user-data-dir=`"$tempDir`""
-        "--no-first-run"
-        "--no-default-browser-check"
-        "--disable-extensions"
-        "--disable-notifications"
+    $Candidates = @(
+        "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
+        "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
+        "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe"
     )
 
-    try {
-        Write-Log "Capturing current volume..."
-        $originalVolume = [DailyBreadAudioControl]::GetVolume()
-        Write-Log "Original volume: $([math]::Round($originalVolume * 100))%"
+    foreach ($Candidate in $Candidates) {
+        if (Test-Path $Candidate) { return $Candidate }
+    }
 
-        Write-Log "Muting system volume..."
-        [DailyBreadAudioControl]::SetVolume(0.0)
+    throw "Google Chrome could not be located."
+}
+
+function Start-ChromeSession {
+    param([Parameter(Mandatory)][string]$Url)
+
+    $TempDir = Join-Path $env:TEMP ("DailyBread_Chrome_{0}" -f [guid]::NewGuid().ToString('N'))
+    New-Item -Path $TempDir -ItemType Directory -Force | Out-Null
+
+    try {
+        $ChromePath = Get-ChromePath
+
+        $ChromeArguments = @(
+            "--app=$Url"
+            "--window-size=400,300"
+            "--window-position=80,80"
+            "--user-data-dir=`"$TempDir`""
+            "--no-first-run"
+            "--no-default-browser-check"
+            "--disable-extensions"
+            "--disable-notifications"
+            "--mute-audio"
+        ) -join ' '
 
         Write-Log "Launching Chrome → $Url"
-        Start-Process "chrome.exe" -ArgumentList $ChromeArgs -ErrorAction Stop
+        Start-Process -FilePath $ChromePath -ArgumentList $ChromeArguments -ErrorAction Stop
+        Write-Log "Chrome launched. Duration: $ChromeMinutes min"
 
-        Write-Log "Chrome started. Waiting $ChromeMinutes minutes..."
         Start-Sleep -Seconds ($ChromeMinutes * 60)
-
-        Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" -ErrorAction SilentlyContinue |
-            Where-Object { $_.CommandLine -like "*$tempDir*" } |
-            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-
-        Write-Log "Chrome session closed."
     }
     catch {
-        Write-Log "ERROR during Chrome session: $($_.Exception.Message)"
+        Write-Log "CHROME ERROR: $($_.Exception.Message)"
     }
     finally {
-        # Always try to restore volume
-        if ($null -ne $originalVolume) {
-            try {
-                [DailyBreadAudioControl]::SetVolume($originalVolume)
-                Write-Log "Volume restored to $([math]::Round($originalVolume * 100))%."
-            } catch {
-                Write-Log "Failed to restore volume: $($_.Exception.Message)"
-            }
+        try {
+            Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($TempDir, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        }
+        catch {}
+
+        if (Test-Path $TempDir) {
+            Remove-Item $TempDir -Recurse -Force -ErrorAction SilentlyContinue
         }
 
-        if (Test-Path $tempDir) {
-            Remove-Item $tempDir -Recurse -Force -ErrorAction SilentlyContinue
-        }
+        Write-Log "Chrome session cleanup completed."
     }
 }
 
-# ========== STARTUP ==========
-Write-Log "===== DailyBread $CurrentVersion starting ====="
+# Startup
+Write-Log "DailyBread $CurrentVersion starting"
 Write-Log "Running as: $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
-Write-Log "Idle threshold: $IdleMinutes min | Poll interval: $PollSeconds sec"
+Write-Log "Idle threshold: $IdleMinutes min | Poll: $PollSeconds sec"
 
 $TriggeredThisPeriod = $false
 $LastStatus = 'NONE'
 
-# ========== MAIN LOOP ==========
+# Main loop
 while ($true) {
     try {
         $Status = Get-RemoteStatus
@@ -241,6 +163,7 @@ while ($true) {
             if ($IdleMinutesCurrent -ge $IdleMinutes) {
                 Write-Log "Idle threshold met. Triggering..."
                 $TargetUrl = Get-DestinationUrl
+                Write-Log "Using URL: $TargetUrl"
                 Start-ChromeSession -Url $TargetUrl
                 $TriggeredThisPeriod = $true
                 Write-Log "Trigger completed."
@@ -251,7 +174,7 @@ while ($true) {
         }
     }
     catch {
-        Write-Log "ERROR in main loop: $($_.Exception.Message)"
+        Write-Log "MAIN LOOP ERROR: $($_.Exception.Message)"
     }
 
     Start-Sleep -Seconds $PollSeconds
