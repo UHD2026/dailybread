@@ -2,9 +2,9 @@ $ErrorActionPreference = 'Stop'
 
 $CurrentVersion = '2.5'
 $IdleMinutes    = 90
-$PollSeconds    = 30
-$ChromeMinutes  = 180        # 3 hours max
-$ChromeCheckSeconds = 30     # How often to re-check ready.txt while Chrome is open
+$PollSeconds    = 300
+$ChromeMinutes  = 180        
+$ChromeCheckSeconds = 30     
 
 $BaseUrl     = 'https://raw.githubusercontent.com/UHD2026/dailybread/refs/heads/main'
 $ReadyUrl    = "$BaseUrl/ready.txt"
